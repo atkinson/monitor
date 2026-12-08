@@ -14,7 +14,9 @@ import CoreGraphics
 
 // MARK: - Semi-private IOAVService API (not in public SDK headers)
 
-private let iokitHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY)
+// The dlopen handle is a process-wide constant; immutable after init, so it
+// is safe to share across isolation domains (Swift 6 strict concurrency).
+private nonisolated(unsafe) let iokitHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY)
 
 private typealias IOAVServiceCreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
 private typealias IOAVServiceCreateWithServiceFn = @convention(c) (CFAllocator?, io_service_t) -> CFTypeRef?
@@ -75,7 +77,12 @@ enum SetResult {
 }
 
 /// One external display's DDC/CI connection.
-final class DDCClient {
+///
+/// Access is serialized by design: the CLI is single-threaded, and the app
+/// funnels every exchange through one `DDCGate` serial queue per display.
+/// The mutable tuning knobs are set before the client is shared, hence
+/// `@unchecked Sendable` (the transport handle itself is opaque CFTypeRef).
+final class DDCClient: @unchecked Sendable {
     let name: String
     let uuid: String
     let service: CFTypeRef
@@ -149,7 +156,7 @@ final class DDCClient {
                     if stream[i] == 0x6E, (stream[i + 1] & 0x80) != 0, stream[i + 2] == opcode,
                        end < stream.count, plen >= 6 {
                         let msg = Array(stream[i...end])
-                        if msg.reduce(UInt8(0)) { $0 ^ $1 } == 0x50 {
+                        if msg.reduce(UInt8(0), { $0 ^ $1 }) == 0x50 {
                             if let v = vcp, msg[4] != v {
                                 i += 1
                                 continue   // valid but stale reply for another VCP
@@ -271,9 +278,16 @@ final class DDCClient {
 
 // MARK: - Display discovery (SPEC §8)
 
-private var discoveryVerbose = false
-private func dlog(_ s: String) {
-    if discoveryVerbose { FileHandle.standardError.write(("[" + s + "]\n").data(using: .utf8)!) }
+private func dlog(_ s: @autoclosure () -> String, verbose: Bool) {
+    if verbose { FileHandle.standardError.write(("[" + s() + "]\n").data(using: .utf8)!) }
+}
+
+/// IORegistry names arrive as NUL-terminated C strings in a fixed buffer.
+private func registryName(_ service: io_service_t) -> String? {
+    var buf = [CChar](repeating: 0, count: 128)
+    guard IORegistryEntryGetName(service, &buf) == KERN_SUCCESS else { return nil }
+    let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 private func regSearch(_ service: io_service_t, _ key: String) -> CFTypeRef? {
@@ -292,7 +306,7 @@ private func isMCDP29xx(_ service: io_service_t) -> Bool {
 
 /// Find the external DCPAVServiceProxy under the framebuffer whose registry
 /// entry ID matches `framebufferID` (m1ddc's proven correlation walk).
-private func findExternalAVService(framebufferID: UInt64) -> (CFTypeRef, UInt32)? {
+private func findExternalAVService(framebufferID: UInt64, verbose: Bool) -> (CFTypeRef, UInt32)? {
     let root = IORegistryGetRootEntry(kIOMainPortDefault)
     guard root != 0 else { return nil }
     var iter: io_iterator_t = 0
@@ -311,22 +325,19 @@ private func findExternalAVService(framebufferID: UInt64) -> (CFTypeRef, UInt32)
         if IOObjectConformsTo(service, "IOMobileFramebuffer") != 0 {
             var fid: UInt64 = 0
             inFramebuffer = IORegistryEntryGetRegistryEntryID(service, &fid) == KERN_SUCCESS && fid == framebufferID
-            var nb = [CChar](repeating: 0, count: 128)
-            IORegistryEntryGetName(service, &nb)
-            dlog("framebuffer \(String(cString: nb)) id=\(fid) match=\(inFramebuffer)")
+            dlog("framebuffer \(registryName(service) ?? "?") id=\(fid) match=\(inFramebuffer)", verbose: verbose)
             continue
         }
         guard inFramebuffer else { continue }
-        var nameBuf = [CChar](repeating: 0, count: 128)
-        guard IORegistryEntryGetName(service, &nameBuf) == KERN_SUCCESS, String(cString: nameBuf) == "DCPAVServiceProxy" else { continue }
+        guard let entryName = registryName(service), entryName == "DCPAVServiceProxy" else { continue }
         guard let loc = regSearch(service, "Location") as? String, loc == "External" else {
-            dlog("DCPAVServiceProxy found but Location=\(regSearch(service, "Location") ?? "nil" as CFTypeRef)")
+            dlog("DCPAVServiceProxy found but Location=\(regSearch(service, "Location") ?? "nil" as CFTypeRef)", verbose: verbose)
             continue
         }
         guard let av = IOAVServiceCreateWithService?(kCFAllocatorDefault, service) else { return nil }
         return (av, isMCDP29xx(service) ? 0xB7 : 0x37)
     }
-    dlog("registry walk exhausted without a matching external DCPAVServiceProxy")
+    dlog("registry walk exhausted without a matching external DCPAVServiceProxy", verbose: verbose)
     return nil
 }
 
@@ -351,16 +362,15 @@ extension DDCClient {
     /// Registry walk per SPEC §8: CG online displays → IODisplayLocation →
     /// matching framebuffer's external DCPAVServiceProxy.
     static func discover(verbose: Bool = false) -> [DDCClient] {
-        discoveryVerbose = verbose
-        defer { discoveryVerbose = false }
         var clients: [DDCClient] = []
         for id in CGGetOnlineDisplayList() where CGDisplayIsBuiltin(id) == 0 {
-            guard let info = coreDisplayInfo(id) as? NSDictionary else {
-                dlog("display \(id): no CoreDisplay info dict")
+            guard let coreInfo = coreDisplayInfo(id) else {
+                dlog("display \(id): no CoreDisplay info dict", verbose: verbose)
                 continue
             }
+            let info = coreInfo as NSDictionary
             guard let ioLocation = info["IODisplayLocation"] as? String else {
-                dlog("display \(id): no IODisplayLocation (virtual display?)")
+                dlog("display \(id): no IODisplayLocation (virtual display?)", verbose: verbose)
                 continue
             }
             let uuid = info["kCGDisplayUUID"] as? String ?? ""
@@ -375,7 +385,7 @@ extension DDCClient {
 
             var adapterID: UInt64 = 0
             guard IORegistryEntryGetRegistryEntryID(adapter, &adapterID) == KERN_SUCCESS,
-                  let (service, chip) = findExternalAVService(framebufferID: adapterID) else { continue }
+                  let (service, chip) = findExternalAVService(framebufferID: adapterID, verbose: verbose) else { continue }
             let client = DDCClient(name: name, uuid: uuid, service: service, chip: chip)
             client.verbose = verbose
             clients.append(client)

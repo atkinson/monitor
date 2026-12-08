@@ -110,3 +110,23 @@ MonitorApp/            Xcode project (app target) — references Sources/*.swift
   succeed concurrently with app polling. Xcode **previews** cannot reach
   IOAVService (agent sandbox) — the Live preview shows the empty state;
   run the app instead.
+
+## Maintenance update (2026-12-08)
+
+- Toolchain: Xcode 27.2 / Swift 6.4, macOS 27.2. The CLIs and the app target
+  now build in **Swift 6 language mode** (app: `SWIFT_DEFAULT_ACTOR_ISOLATION
+  = nonisolated`, UI models keep their explicit `@MainActor`); the shared
+  core's `DDCClient` is `@unchecked Sendable` because every bus exchange
+  stays serialized by `DDCGate` / the single-threaded CLI. Both targets build
+  warning-free.
+- Project: dropped the iOS/visionOS template build settings (macOS-only
+  target), added a shared scheme
+  (`xcshareddata/xcschemes/MonitorApp.xcscheme`), regenerated the full macOS
+  icon set from the existing 1024 px master (fixes the asset-catalog warning).
+- Tooling: `Makefile` gained `app`, `run`, `install`, `uninstall`; `make
+  install` puts the CLIs on Homebrew's bin and the app at
+  `/Applications/Monitor.app`. `docs/screenshot.png` refreshed from the
+  running app.
+- Verified on this machine: clean `make` + `make install`; the installed
+  ad-hoc-signed app launches and its panel opens with live values;
+  `ddcx displays|brightness|volume` and `hdr` all report correctly.

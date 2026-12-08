@@ -16,12 +16,34 @@ with evidence status for every claim, is **[SPEC.md](SPEC.md)**.
 
 ## Install
 
+### Build from source (this machine)
+
+Requires Xcode 27 / Swift 6.4. Verified building and running on macOS 27.2
+(Apple Silicon); no third-party dependencies.
+
+```
+make            # → ./ddcx and ./hdr
+make app        # → build/DerivedData/Build/Products/Release/MonitorApp.app
+make run        # build + open the menu-bar app
+make install    # CLIs → Homebrew's bin, app → /Applications/Monitor.app
+```
+
+`make install` defaults to `PREFIX=/opt/homebrew` (or `/usr/local` when
+Homebrew isn't installed) and `APP_DIR=/Applications`; override either, e.g.
+`make install PREFIX=$HOME/.local APP_DIR=$HOME/Applications`. Quit Monitor
+from its panel before reinstalling so the old copy is replaced cleanly.
+`make uninstall` removes exactly what it installed, and `make clean` removes
+the build products. Locally built copies are ad-hoc signed, so they launch
+without a Gatekeeper prompt. The current local build is 1.0.1.
+
+### Prebuilt release
+
 Grab `MonitorApp-1.0.0.zip` from [Releases][releases], unzip, and move
 **Monitor.app** to `/Applications` (or anywhere — it's a menu-bar app with
 no Dock icon; look for the display icon at the right end of the menu bar).
 
-The binary is **unsigned** (no Apple Developer ID), so Gatekeeper will
-question it on first launch: right-click the app → **Open** → **Open**,
+The release binary is **unsigned** (no Apple Developer ID), so Gatekeeper
+will question it on first launch: right-click the app → **Open** → **Open**,
 or remove the quarantine bit once:
 
 ```
@@ -30,7 +52,7 @@ xattr -dr com.apple.quarantine /Applications/Monitor.app
 
 The CLI tools (`ddcx`, `hdr`) are in `ddcx-hdr-macos-arm64.tar.gz` on the
 same release — no Gatekeeper involvement for command-line binaries, but
-they're arm64-only and need `make` from source for anything else.
+they're arm64-only; build from source for anything else.
 
 [releases]: https://github.com/atkinson/monitor/releases
 
@@ -38,6 +60,7 @@ they're arm64-only and need `make` from source for anything else.
 
 ```
 make                          # builds ./ddcx and ./hdr
+make app && make run          # builds + opens the menu-bar app
 ./ddcx displays               # list DDC-capable external displays
 ./ddcx brightness            # → 75  (max 100)
 ./ddcx brightness 40         # set + checksum-verified read-back (exit 1 on failure)
@@ -57,6 +80,9 @@ make                          # builds ./ddcx and ./hdr
 
 open MonitorApp/MonitorApp.xcodeproj   # GUI — then ⌘R
 ```
+
+After `make install`, `ddcx` and `hdr` are on your PATH and the app is at
+`/Applications/Monitor.app`; the examples above use the local `./` builds.
 
 Exit codes: `0` ok · `1` failure · `2` usage. Every write is verified by a
 checksum-validated read-back; a transport ACK is never trusted as success.
@@ -138,12 +164,22 @@ the XOR-0x50 reply checksum law.
   `Sources/*.swift` via file symlinks inside its synchronized folder
   (Xcode ignores symlinked directories but follows file symlinks — edit
   the files at `Sources/`)
+- `Makefile` — `make` (CLIs), `make app`, `make run`, `make install`,
+  `make uninstall`, `make clean`
 - `probes/` — captured VCP scan evidence referenced by the SPEC
 
 CLI front basenames must not case-collide with `Sources/` basenames:
 swiftc names batch-mode objects after file basenames and APFS is
 case-insensitive — `hdr.swift` vs `HDR.swift` silently overwrote each
 other's objects and lost `main`.
+
+The CLIs and the app target build in **Swift 6 language mode** (the app with
+default actor isolation set to `nonisolated`): the shared DDC core is plain,
+blocking code, the UI models are explicitly `@MainActor`, and each display's
+bus access is serialized by a `DDCGate` actor. `DDCClient` is `@unchecked
+Sendable` on that basis. The Xcode project also carries a shared scheme
+(`MonitorApp.xcodeproj/xcshareddata/xcschemes/MonitorApp.xcscheme`) so
+`xcodebuild -scheme MonitorApp` resolves consistently from the CLI.
 
 ## References
 
@@ -153,8 +189,9 @@ other's objects and lost `main`.
 - DDC/CI + MCCS background: https://www.ddcutil.com/
 - MonitorPanel HDR bindings after alin23's mac-utils (ToggleHDR.swift)
 
-*Environment: Apple M2 Max, macOS (arm64), Dell U4025QW over
-Thunderbolt/USB-C at 5120×2160@120. Written 2026-10.*
+*Environment: Apple M2 Max, macOS 27.2 (arm64), Xcode 27.2 / Swift 6.4,
+Dell U4025QW over Thunderbolt/USB-C at 5120×2160@120. Written 2026-10;
+rebuilt, Swift 6–migrated and re-verified 2026-12.*
 
 ## License
 

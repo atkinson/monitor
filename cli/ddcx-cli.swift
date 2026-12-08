@@ -184,7 +184,8 @@ struct DDCxCli {
         case "info":
             var id = CGMainDisplayID()
             for d in CGGetOnlineDisplayList() where CGDisplayIsBuiltin(d) == 0 { id = d; break }
-            if let info = coreDisplayInfo(id) as? NSDictionary {
+            if let coreInfo = coreDisplayInfo(id) {
+                let info = coreInfo as NSDictionary
                 let keys = info.allKeys.map { String(describing: $0) }.sorted()
                 print("\(keys.count) keys for display \(id):")
                 for k in keys {
