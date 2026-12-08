@@ -38,7 +38,7 @@ without a Gatekeeper prompt. The current local build is 1.0.1.
 
 ### Prebuilt release
 
-Grab `MonitorApp-1.0.0.zip` from [Releases][releases], unzip, and move
+Grab `MonitorApp-1.0.1.zip` from [Releases][releases], unzip, and move
 **Monitor.app** to `/Applications` (or anywhere — it's a menu-bar app with
 no Dock icon; look for the display icon at the right end of the menu bar).
 
